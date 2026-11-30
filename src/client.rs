@@ -135,6 +135,16 @@ impl CloudShellClient {
     }
 
     pub async fn connect(&self, environment_id: &str, timeout: Duration) -> Result<Option<i32>> {
+        self.connect_with_initial_input(environment_id, timeout, &[])
+            .await
+    }
+
+    pub async fn connect_with_initial_input(
+        &self,
+        environment_id: &str,
+        timeout: Duration,
+        initial_input: &[u8],
+    ) -> Result<Option<i32>> {
         if !aws_ssm_bridge::terminal::is_terminal() {
             bail!("connect requires an interactive terminal on stdin and stdout");
         }
@@ -172,11 +182,24 @@ impl CloudShellClient {
         {
             Ok(session) => {
                 let session = Arc::new(session);
-                let shell = InteractiveShell::new(InteractiveConfig {
-                    region: Some(self.region().to_owned()),
-                    ..InteractiveConfig::default()
-                });
-                let result = shell.attach(Arc::clone(&session)).await;
+                let result: Result<Option<i32>> = async {
+                    if !initial_input.is_empty() {
+                        session.wait_ready().await.map_err(anyhow::Error::from)?;
+                        session
+                            .send(initial_input.to_vec())
+                            .await
+                            .map_err(anyhow::Error::from)?;
+                    }
+                    let shell = InteractiveShell::new(InteractiveConfig {
+                        region: Some(self.region().to_owned()),
+                        ..InteractiveConfig::default()
+                    });
+                    shell
+                        .attach(Arc::clone(&session))
+                        .await
+                        .map_err(anyhow::Error::from)
+                }
+                .await;
                 let _ = session.terminate().await;
                 result.context("interactive CloudShell session failed")
             }
